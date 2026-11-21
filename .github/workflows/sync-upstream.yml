@@ -2,8 +2,7 @@ name: Sync upstream
 
 on:
   schedule:
-#    - cron: '0 */12 * * *'
-    - cron: '0 21 1 * *'   
+    - cron: '0 21 1 * *'
   workflow_dispatch:
 
 permissions:
@@ -12,7 +11,6 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout master
         uses: actions/checkout@v4
@@ -30,8 +28,10 @@ jobs:
           git remote add upstream https://github.com/wuziwei/ponwrt-ZN504-HG5585F.git
           git fetch upstream master
 
-      - name: Sync master
+      - name: Sync master (exclude .github)
         run: |
           git checkout master
           git reset --hard upstream/master
+          git checkout origin/master -- .github/
+          git commit -m "sync: upstream master (excluding workflow files)" || echo "nothing to commit"
           git push origin master --force
