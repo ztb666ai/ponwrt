@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: write
-  workflows: write
-  
 
 jobs:
   sync:
@@ -31,8 +29,11 @@ jobs:
           git remote add upstream https://github.com/wuziwei/ponwrt-ZN504-HG5585F.git
           git fetch upstream master
 
-      - name: Sync master
+      - name: Sync master (exclude .github)
         run: |
           git checkout master
           git reset --hard upstream/master
+          git rm -rfq --ignore-unmatch .github
+          git checkout origin/master -- .github/
+          git commit -m "sync: upstream master (excluding .github)" || echo "nothing to commit"
           git push origin master --force
