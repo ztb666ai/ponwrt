@@ -27,7 +27,7 @@ jobs:
 
       - name: Fetch upstream
         run: |
-          git remote add upstream https://github.com/pbs05/ponwrt.git
+          git remote add upstream https://github.com/wuziwei/ponwrt-ZN504-HG5585F.git
           git fetch upstream master
 
       - name: Sync master
