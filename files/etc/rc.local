@@ -49,11 +49,6 @@ for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null
 done
 
-# 9. 优化 Wi-Fi 空口：关闭 AQL 空口限速与 ATF 压制，释放全速千兆空口
-for p in /sys/kernel/debug/ieee80211/phy*/aql_enable /sys/kernel/debug/ieee80211/phy*/mt76/vow_atf; do
-    [ -w "$p" ] && echo 0 > "$p" 2>/dev/null
-done
-
 # 10. PPPoE 广域网优化：启用硬件 GRO，并扩大发送队列深度至 5000（消除突发高吞吐及微信短连接 ACK 丢包）
 ethtool -K pppoe-wan gro on 2>/dev/null
 ip link set pppoe-wan txqueuelen 5000 2>/dev/null
