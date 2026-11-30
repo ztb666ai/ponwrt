@@ -37,11 +37,11 @@ fi
 
 
 # 1.2 预置 LuCI 默认主题为 Vantage 主题（并注册主题列表）
-uci -q batch <<EOF
-set luci.themes.Vantage='/luci-static/vantage'
-set luci.main.mediaurlbase='/luci-static/vantage'
-commit luci
-EOF
+#uci -q batch <<EOF
+#set luci.themes.Vantage='/luci-static/vantage'
+#set luci.main.mediaurlbase='/luci-static/vantage'
+#commit luci
+#EOF
 
 
 
@@ -159,7 +159,7 @@ EOF
 fi
 
 # 4. 代理与网络配置目录预置
-mkdir -p /etc/honk
+#mkdir -p /etc/honk
 
 # 确保热插拔与系统调优脚本拥有执行权限
 chmod +x /etc/hotplug.d/net/50-fw4-bridge-reload 2>/dev/null || true
@@ -204,9 +204,9 @@ for eth_port in /sys/devices/virtual/net/br-lan/brif/lan* /sys/devices/virtual/n
 done
 
 # 5. 绑定以太网硬中断与 Wi-Fi 四核收发线程亲和性（IRQ 17->CPU1, IRQ 21->CPU2；mt76-tx->CPU3，napi/phy0-0 打散至 CPU0/1/2）
-echo 1 > /proc/irq/17/smp_affinity_list 2>/dev/null
-echo 2 > /proc/irq/21/smp_affinity_list 2>/dev/null
-[ -x /usr/sbin/pin-wifi-cpus.sh ] && /usr/sbin/pin-wifi-cpus.sh
+#echo 1 > /proc/irq/17/smp_affinity_list 2>/dev/null
+#echo 2 > /proc/irq/21/smp_affinity_list 2>/dev/null
+#[ -x /usr/sbin/pin-wifi-cpus.sh ] && /usr/sbin/pin-wifi-cpus.sh
 
 # 6. 精细化 CPUFreq ondemand / conservative 功耗与温控调度
 # ondemand: 75%门限、驻留倍数1立即回落、10%节电偏置激活中间频阶、忽略低优后台负载
@@ -246,13 +246,13 @@ exit 0
 RCLOCAL
 
 # 6. ZRAM 内存压缩扩容调优 (zstd 高压缩比算法 + 256MB 稀疏压缩交换区，适配 512MB RAM)
-uci set system.@system[0].zram_size_mb='256'
-uci set system.@system[0].zram_comp_algo='zstd'
-uci commit system
+#uci set system.@system[0].zram_size_mb='256'
+#uci set system.@system[0].zram_comp_algo='zstd'
+#uci commit system
 
 # 7. 每日凌晨 04:30 自动执行 ZRAM 内存空洞压缩整理
-mkdir -p /etc/crontabs
-(crontab -l 2>/dev/null | grep -v 'compact'; echo "30 4 * * * echo 1 > /sys/block/zram0/compact 2>/dev/null") | crontab -
+#mkdir -p /etc/crontabs
+#(crontab -l 2>/dev/null | grep -v 'compact'; echo "30 4 * * * echo 1 > /sys/block/zram0/compact 2>/dev/null") | crontab -
 
 # 8. QWRT 经典性能调优：iperf3 测速绑定 Core 3、wget 证书防抖、dnsmasq 降噪
 sed -i '/iperf3=/d' /etc/profile 2>/dev/null
@@ -260,22 +260,6 @@ echo "alias iperf3='iperf3 -A 3'" >> /etc/profile
 echo 'hsts=0' > /root/.wgetrc
 sed -i '/log-facility/d' /etc/dnsmasq.conf 2>/dev/null
 echo "log-facility=/dev/null" >> /etc/dnsmasq.conf
-
-# 9. 烽火 (FiberHome) PON 认证与代理配置跨版本升级自动保护机制
-# 将关键路径加入 /etc/sysupgrade.conf，防止固件升级抹除认证数据与代理配置
-SYSUPGRADE_CONF="/etc/sysupgrade.conf"
-for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/usr/sbin/backup-fiberhome-pon.sh" "/usr/sbin/restore-fiberhome-pon.sh" "/etc/honk" "/etc/config/honk"; do
-    if ! grep -q "^$path" "$SYSUPGRADE_CONF" 2>/dev/null; then
-        echo "$path" >> "$SYSUPGRADE_CONF"
-    fi
-done
-
-# 若存在有效烽火配置，自动生成安全备份；若配置丢失则尝试从备份自动还原
-if [ -x /usr/sbin/backup-fiberhome-pon.sh ] && [ -f /etc/config/pon ]; then
-    /usr/sbin/backup-fiberhome-pon.sh 2>/dev/null || true
-elif [ -x /usr/sbin/restore-fiberhome-pon.sh ] && [ ! -s /etc/config/pon ] && [ -f /etc/fiberhome_pon_backup.uci ]; then
-    /usr/sbin/restore-fiberhome-pon.sh 2>/dev/null || true
-fi
 
 # 10. CPU 睿频动态调度与轻量化内存释放
 # 默认采用精细化调优的 conservative 调度器（阶跃 10%、门限 70%/30%、低温平滑），空闲 500MHz，重载 1.2GHz
