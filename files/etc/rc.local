@@ -24,11 +24,6 @@ for eth_port in /sys/devices/virtual/net/br-lan/brif/lan* /sys/devices/virtual/n
     [ -d "$eth_port" ] && echo 2 > "$eth_port/multicast_router" 2>/dev/null
 done
 
-# 5. 绑定以太网硬中断与 Wi-Fi 四核收发线程亲和性（IRQ 17->CPU1, IRQ 21->CPU2；mt76-tx->CPU3，napi/phy0-0 打散至 CPU0/1/2）
-echo 1 > /proc/irq/17/smp_affinity_list 2>/dev/null
-echo 2 > /proc/irq/21/smp_affinity_list 2>/dev/null
-[ -x /usr/sbin/pin-wifi-cpus.sh ] && /usr/sbin/pin-wifi-cpus.sh
-
 # 6. 精细化 CPUFreq ondemand 功耗与性能平衡动态调度
 # ondemand: 75%升频门限、驻留倍数1立即回落、忽略低优后台负载
 if [ -d /sys/devices/system/cpu/cpufreq/ondemand ]; then
