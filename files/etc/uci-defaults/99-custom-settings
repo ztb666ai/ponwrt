@@ -239,8 +239,8 @@ for p in $(pgrep airoha-pond 2>/dev/null); do
 done
 
 # 9. 限制 honk cgroup memory.high (85MB)
-echo 89128960 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
-[ -d /sys/fs/cgroup/services/honk/honk ] && echo 89128960 > /sys/fs/cgroup/services/honk/honk/memory.high 2>/dev/null || true
+#echo 89128960 > /sys/fs/cgroup/services/honk/memory.high 2>/dev/null || true
+#[ -d /sys/fs/cgroup/services/honk/honk ] && echo 89128960 > /sys/fs/cgroup/services/honk/honk/memory.high 2>/dev/null || true
 
 exit 0
 RCLOCAL
