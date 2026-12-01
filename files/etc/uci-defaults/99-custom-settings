@@ -36,13 +36,14 @@ if ! uci -q get firewall.@zone[1].network | grep -qw 'wan_6'; then
 fi
 
 
-# 1.2 预置 LuCI 默认主题为 Vantage 主题（并注册主题列表）
-#uci -q batch <<EOF
-#set luci.themes.Vantage='/luci-static/vantage'
-#set luci.main.mediaurlbase='/luci-static/vantage'
-#commit luci
-#EOF
-
+# 1.2 预置 LuCI 默认主题为 Vantage 主题并提升 uhttpd 并发处理能力至 16
+uci -q batch <<'UCIEOF'
+set luci.themes.Vantage='/luci-static/vantage'
+set luci.main.mediaurlbase='/luci-static/vantage'
+commit luci
+set uhttpd.main.max_requests='16'
+commit uhttpd
+UCIEOF
 
 
 # 1.3 预置单线复用异 VLAN IPTV 桥接与端口隔离 (pon0.45 IGMP 上行 + pon0.50 组播下行，原生 bridge-port isolate='1' 防止环路反射)
