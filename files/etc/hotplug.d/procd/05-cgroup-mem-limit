@@ -1,0 +1,42 @@
+#!/bin/sh
+
+# procd 事件：仅在服务实例启动/停止时触发
+[ "$ACTION" = "instance" ] || exit 0
+
+CG_ROOT="/sys/fs/cgroup/services"
+DEFAULT_LIMIT=104857600   # 默认89128960 85MB
+
+[ -d "$CG_ROOT" ] || exit 0
+
+# 判断 cgroup 路径属于哪个服务，输出对应限制值
+get_limit() {
+    local name
+    name=${1#"$CG_ROOT"/}     # 去掉前缀，如 honk/honk
+    name=${name%%/*}          # 取第一段服务名
+    case "$name" in
+        dae)  echo 134217728 ;;    # dae: 128MB
+        honk) echo 104857600  ;;    # honk: 100MB
+        *)    echo $DEFAULT_LIMIT ;;
+    esac
+}
+
+# 递归覆盖该服务（及嵌套子组）的 memory.high
+set_limit_for() {
+    local svc="$1"
+    find "$svc" -name memory.high -type f 2>/dev/null | \
+        while read -r f; do
+            echo "$(get_limit "$svc")" > "$f" 2>/dev/null || true
+        done
+}
+
+# 只处理触发本次事件的那个服务（精准、开销最小）
+if [ -n "$INTERFACE" ] && [ -d "$CG_ROOT/$INTERFACE" ]; then
+    set_limit_for "$CG_ROOT/$INTERFACE"
+else
+    # 兜底：事件变量缺失时遍历全部服务
+    for svc in "$CG_ROOT"/*/; do
+        [ -d "$svc" ] && set_limit_for "${svc%/}"
+    done
+fi
+
+exit 0
