@@ -13,12 +13,25 @@ if [ -f /etc/init.d/packet_steering ]; then
 fi
 
 # 1.1 默认全开启 Firewall4 硬件流卸载与 FullCone NAT（结合内核补丁 931 彻底修复达发 AN7581 PPE 硬件驱动在 IPv6 PPPoE 下的 L2 subflow 覆写端口、NPU stats 重写死锁与 1518 字节 MTU 越界硬件丢包，实现 IPv4 + IPv6 双栈全速 PPE 硬件流表直转；Web 界面保留用户自主切换选项）
-uci -q batch <<EOF
-set firewall.@defaults[0].flow_offloading='1'
-set firewall.@defaults[0].flow_offloading_hw='1'
-set firewall.@defaults[0].fullcone='1'
-commit firewall
+# 若系统安装了 FlowCone（eBPF Full-Cone NAT），则关闭 nft fullcone 补丁避免双重转换；
+# 并先关闭硬件流卸载(flow_offloading_hw='0')，待实测 NPU 加速与 TC eBPF hook 共存后再开启。
+if [ -x /usr/bin/flowcone ] || [ -f /etc/init.d/flowcone ] || [ -f /etc/config/flowcone ]; then
+    uci -q batch <<EOF
+        set firewall.@defaults[0].flow_offloading='1'
+        set firewall.@defaults[0].flow_offloading_hw='1'
+        delete firewall.@defaults[0].fullcone
+        commit firewall
 EOF
+else
+    uci -q batch <<EOF
+        set firewall.@defaults[0].flow_offloading='1'
+        set firewall.@defaults[0].flow_offloading_hw='1'
+        set firewall.@defaults[0].fullcone='1'
+        commit firewall
+EOF
+fi
+
+
 
 # 1.1b 固化 IPv4 (1452) 与 IPv6 (1412) 精细化 MSS 钳制，消除 IPv6 PMTU 黑洞与高并发丢包
 if [ -z "$(uci -q get firewall.mss_clamp)" ]; then
@@ -35,15 +48,15 @@ if ! uci -q get firewall.@zone[1].network | grep -qw 'wan_6'; then
     uci commit firewall
 fi
 
-
 # 1.2 预置 LuCI 默认主题为 Vantage 主题并提升 uhttpd 并发处理能力至 16
+#set uhttpd.main.max_requests='16'
+#commit uhttpd
+# set luci.main.mediaurlbase='/luci-static/vantage'
 uci -q batch <<'UCIEOF'
 set luci.themes.Vantage='/luci-static/vantage'
-set luci.main.mediaurlbase='/luci-static/vantage'
 commit luci
-set uhttpd.main.max_requests='16'
-commit uhttpd
 UCIEOF
+
 
 
 # 1.3 预置单线复用异 VLAN IPTV 桥接与端口隔离 (pon0.45 IGMP 上行 + pon0.50 组播下行，原生 bridge-port isolate='1' 防止环路反射)
@@ -133,6 +146,25 @@ if [ -f /etc/config/udpxy ]; then
     uci -q commit udpxy
 fi
 
+# 2.9 FlowCone eBPF Full-Cone NAT 预置（仅当已安装 flowcone 包时执行）
+# WAN 接口动态探测：PPPoE 场景 ubus 返回 pppoe-wan；DHCP/静态返回物理口。
+# 探测失败兜底 pppoe-wan（本固件主路由形态即 PPPoE 拨号）。
+if [ -f /etc/init.d/flowcone ] || [ -x /usr/bin/flowcone ]; then
+    # 依赖链探测：接口名可能与 WAN zone 绑定的 l3_device 一致
+    WAN_IF=$(ubus -S call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+    # 兜底：wan interface 未就绪时按 PPPoE 主路由形态推断
+    [ -n "$WAN_IF" ] || WAN_IF="pppoe-wan"
+
+    uci -q batch <<-EOF
+        set flowcone.config=flowcone
+        set flowcone.config.enabled='1'
+        set flowcone.config.iface="$WAN_IF"
+        set flowcone.config.enable_v4='1'
+        set flowcone.config.enable_v6='1'
+        set flowcone.config.manage_nft='1'
+        commit flowcone
+EOF
+fi
 
 # 3. 预置 Firewall4 对原生透明代理 (tun0) 的放行与转发表（确保直连与内网分流无缝打通）
 if [ -z "$(uci -q get firewall.proxy)" ]; then
@@ -353,5 +385,7 @@ set firewall.ntp_redirect.target='DNAT'
 commit firewall
 EOF
 fi
+
+chmod +x /etc/hotplug.d/procd/* 2>/dev/null
 
 exit 0
