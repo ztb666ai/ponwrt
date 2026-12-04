@@ -24,27 +24,7 @@ for eth_port in /sys/devices/virtual/net/br-lan/brif/lan* /sys/devices/virtual/n
     [ -d "$eth_port" ] && echo 2 > "$eth_port/multicast_router" 2>/dev/null
 done
 
-# 5. 给 /sys/fs/cgroup/services 下所有服务 cgroup 设置内存软限制 85MB
-#    （后台执行 + 最多等待 30 秒，确保各服务 cgroup 目录创建完成后统一写入；
-#     不论服务名为 honk、dae 或其他，一概覆盖，失败静默跳过不影响启动）
-# MEM_LIMIT=89128960/104857600 （85/100MB） MEM_LIMIT=134217728 （128 MB）
-(
-    MEM_LIMIT=104857600
-    CG_ROOT="/sys/fs/cgroup/services"
-
-    i=0
-    while [ ! -d "$CG_ROOT" ] && [ $i -lt 30 ]; do
-        sleep 1
-        i=$((i + 1))
-    done
-
-    [ -d "$CG_ROOT" ] && find "$CG_ROOT" -name memory.high -type f 2>/dev/null | \
-        while read -r f; do
-            echo "$MEM_LIMIT" > "$f" 2>/dev/null || true
-        done
-) &
-
-# 6. 精细化 CPUFreq ondemand 功耗与性能平衡动态调度
+# 5. 精细化 CPUFreq ondemand 功耗与性能平衡动态调度
 # ondemand: 75%升频门限、驻留倍数1立即回落、忽略低优后台负载
 if [ -d /sys/devices/system/cpu/cpufreq/ondemand ]; then
     echo 75 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold 2>/dev/null
@@ -54,17 +34,17 @@ if [ -d /sys/devices/system/cpu/cpufreq/ondemand ]; then
     echo 0 > /sys/devices/system/cpu/cpufreq/ondemand/io_is_busy 2>/dev/null
 fi
 
-# 7. 调优 PPE 流表硬件加速触发门限（降至 5 pps，加速常规数据流直转入硬件芯片，释放 CPU 软中断）
+# 6. 调优 PPE 流表硬件加速触发门限（降至 5 pps，加速常规数据流直转入硬件芯片，释放 CPU 软中断）
 if [ -w /sys/kernel/debug/ppe/bind_rate ]; then
     echo "5 5" > /sys/kernel/debug/ppe/bind_rate 2>/dev/null
 fi
 
-# 8. 保护光纤心跳进程 airoha-pond：免疫 OOM Killer (-1000)
+# 7. 保护光纤心跳进程 airoha-pond：免疫 OOM Killer (-1000)
 for p in $(pgrep airoha-pond 2>/dev/null); do
     echo -1000 > "/proc/$p/oom_score_adj" 2>/dev/null
 done
 
-# 10. PPPoE 广域网优化：启用硬件 GRO，并扩大发送队列深度至 5000（消除突发高吞吐及微信短连接 ACK 丢包）
+# 8. PPPoE 广域网优化：启用硬件 GRO，并扩大发送队列深度至 5000（消除突发高吞吐及微信短连接 ACK 丢包）
 ethtool -K pppoe-wan gro on 2>/dev/null
 ip link set pppoe-wan txqueuelen 5000 2>/dev/null
 
