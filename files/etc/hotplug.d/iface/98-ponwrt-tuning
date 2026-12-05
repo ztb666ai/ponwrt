@@ -1,7 +1,10 @@
 #!/bin/sh
+# netifd 接口 up/update 时：仅对该接口对应的实际设备做单设备调优
+# 注意：$DEVICE 是触发事件的底层网卡名（如 eth0、pppoe-wan、tailscale0）
+
 [ "$ACTION" = "ifup" -o "$ACTION" = "ifupdate" ] || exit 0
-case "$INTERFACE" in
-    lan|wan|tailscale)
-        [ -x /usr/libexec/ponwrt-net-tuning.sh ] && /usr/libexec/ponwrt-net-tuning.sh >/dev/null 2>&1 || true
-        ;;
-esac
+[ -n "$DEVICE" ] || exit 0
+[ -x /usr/libexec/ponwrt-net-tuning.sh ] || exit 0
+
+# 单设备模式：开销极小，ifupdate 高频触发也无妨
+/usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICE" >/dev/null 2>&1 || true
