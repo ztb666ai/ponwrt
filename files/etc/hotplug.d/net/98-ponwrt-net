@@ -1,0 +1,15 @@
+#!/bin/sh
+# 兜底：处理不属于 netifd 的动态设备
+#   - masq*    : WARP/honk 动态 masquerade TUN
+#   - dae0     : honk/dae TUN
+#   - phy*-ap* : 无线 BSS（hostapd 创建，晚于 netifd 启动）
+#   - tailscale0 若未配 netifd 接口也能被覆盖
+
+[ "$ACTION" = "add" ] || exit 0
+[ -x /usr/libexec/ponwrt-net-tuning.sh ] || exit 0
+
+case "$INTERFACE" in
+    masq*|dae0|phy*-ap*)
+        /usr/libexec/ponwrt-net-tuning.sh netdev "$INTERFACE" >/dev/null 2>&1 || true
+        ;;
+esac
