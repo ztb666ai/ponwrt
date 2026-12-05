@@ -1,16 +1,26 @@
 #!/bin/sh
-# PonWrt 网络调优 v2：自适应 CPU 核心数（040g-mf 四核 / MD 双核均适用）
-# cgroup 内存护栏仅保留 tailscale（路径动态反查，不再写死）
+# PonWrt 网络调优 v3
+# 平台对照：
+#   040g-mf = 双核 AN7583
+#   040g-md = 四核 AN7581
+# 改动：
+#   - 自适应 CPU 核心数（双核 mf / 四核 md 均适用，无需区分机型写死）
+#   - 覆盖动态设备：masq*（WARP/honk TUN）、dae0、ct-iptv-*、oam0/omci0
+#   - lan2（IPTV 口）兼容处理：不在 br-lan 时写入自动跳过
+#   - cgroup 内存护栏仅保留 tailscale（路径动态反查）
+#   - 支持两种调用方式：
+#       直接执行             -> 全量初始化
+#       xxx.sh netdev <dev>  -> 单设备调优（供 hotplug.d/net 调用）
 
  #############################################
- # 0. 基础探测：CPU 核心数
+ # 0. 基础探测：CPU 核心数（mf=2核，md=4核，自动区分）
  #############################################
 NCPU=$(grep -c ^processor /proc/cpuinfo 2>/dev/null || nproc 2>/dev/null || echo 1)
 [ "$NCPU" -ge 1 ] 2>/dev/null || NCPU=1
 LASTCPU=$((NCPU - 1))
 
  #############################################
- # 1. 无线网桥端口优化（原逻辑不变）
+ # 1. 无线网桥端口优化
  #############################################
 tune_wlan_brport() {
     local dev="$1" brif iso_sysfs iso_hostapd
@@ -31,8 +41,8 @@ tune_wlan_brport() {
  #############################################
  # 2. 网卡队列调优：RPS 掩码按实际核心数生成
  #############################################
-# - >=4核：RPS 分摊到 CPU0/CPU1（掩码 3）
-# - 2核：RPS 分摊到 CPU0（掩码 1，CPU1 留给有线中断）
+# - 4核（md/AN7581）：5GHz 软包 RPS 分摊到 CPU0/CPU1（掩码 3）
+# - 2核（mf/AN7583）：RPS 分摊到 CPU0（掩码 1，CPU1 留给有线中断）
 # - 1核：不启用 RPS
 gen_rps_mask() {
     if [ "$NCPU" -ge 4 ]; then echo 3
@@ -46,13 +56,19 @@ tune_netdev() {
     local dev="$1" q eth_port wlan_port
     [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || return 0
 
+    # 第一组：关闭软件 RPS
+    # - 物理口/WAN/网桥：硬件卸载路径优先，避免跨核破坏缓存亲和性
+    # - TUN 类（dae0/masq*）：用户态代理处理流量，RPS 无收益
+    # - IPTV/PON 管理（ct-iptv-*/oam0/omci0/pon0.*）：低流量虚拟设备
     case "$dev" in
-        eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|dae0|pon0.*|br-iptv|tailscale0|br-lan)
+        eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|dae0|pon0.*|\
+        masq*|ct-iptv-mc|ct-iptv-svc|oam0|omci0|br-iptv|tailscale0|br-lan)
             for q in /sys/class/net/"$dev"/queues/rx-*; do
                 [ -f "$q/rps_cpus" ] && echo "0" > "$q/rps_cpus" 2>/dev/null || true
                 [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
             done
             ;;
+        # 5GHz：专用核独占（见中断分核），未卸载软包 RPS 分摊
         phy1-ap0)
             if [ "$RPS_MASK" != "0" ]; then
                 for q in /sys/class/net/"$dev"/queues/rx-*; do
@@ -63,8 +79,11 @@ tune_netdev() {
             ;;
     esac
 
+    # 第二组：网桥/接口级参数
     case "$dev" in
-        eth0|pon0|lan1|lan2|lan3|lan4)
+        # LAN 成员口：组播路由通告。lan2 若挂 br-iptv 则不在 br-lan，
+        # 写入失败自动跳过；若 lan2 兼挂 br-lan 也能覆盖
+        eth0|lan1|lan2|lan3|lan4)
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
             ;;
@@ -88,6 +107,7 @@ tune_netdev() {
     esac
 }
 
+# 单设备模式：/etc/hotplug.d/net/ 调用（后续接线，此处先保留入口）
 if [ "$1" = "netdev" ] && [ -n "$2" ]; then
     [ "$RPS_MASK" != "0" ] && sysctl -w net.core.rps_sock_flow_entries=4096 >/dev/null 2>&1 || true
     tune_netdev "$2"
@@ -114,7 +134,7 @@ pin_npu_rx() {
     for irq_num in $(awk '$NF == "mt7915-npu-rx" { gsub(":", "", $1); print $1 }' /proc/interrupts); do
         case "$NCPU" in
             1|2) target="0" ;;
-            *)   # >=4核：第1路->CPU0，第2路->CPU2，其余 0-$LASTCPU
+            *)   # 4核（md）：第1路->CPU0，第2路->CPU2，其余 0-$LASTCPU
                  if [ "$idx" -eq 0 ]; then target="0"
                  elif [ "$idx" -eq 1 ]; then target="2"
                  else target="0-$LASTCPU"
@@ -128,7 +148,8 @@ pin_npu_rx() {
 }
 
 if [ "$NCPU" -ge 4 ]; then
-    # 四核零冲突排布（040g-mf）
+    # 四核零冲突排布（md / AN7581）：
+    # CPU0 = 2.4G RX + PON；CPU1 = 有线 RX；CPU2 = 5G RX；CPU3 = 无线 TX
     pin_irq "airoha_eth.0" 1
     pin_irq "airoha_eth.4" 1
     pin_irq "mt7915e" 0
@@ -136,7 +157,7 @@ if [ "$NCPU" -ge 4 ]; then
     pin_irq "airoha-xpon-phy" 0
     pin_npu_rx
 elif [ "$NCPU" -eq 2 ]; then
-    # 双核排布（MD）：有线->CPU1，无线/PON->CPU0
+    # 双核排布（mf / AN7583）：有线->CPU1，无线/PON->CPU0
     pin_irq "airoha_eth.0" 1
     pin_irq "airoha_eth.4" 1
     pin_irq "mt7915e" 0
@@ -170,7 +191,6 @@ done
  #############################################
  # 6. cgroup 内存护栏：仅 tailscale（路径动态反查）
  #############################################
-# 通过 /proc/<pid>/cgroup 反查进程真实 cgroup 目录（v2 统一层级）
 find_service_cg() {
     local pid rel
     pid=$(pgrep -o "$1" 2>/dev/null) || return 1
@@ -179,7 +199,6 @@ find_service_cg() {
     echo "/sys/fs/cgroup/$rel"
 }
 
-# 对指定 cgroup 沿祖先链启用 memory 控制器，再写软/硬限制
 apply_mem_limit() {
     local cg="$1" high="$2" max="$3" seg acc="/sys/fs/cgroup"
     [ -d "$cg" ] || return 1
