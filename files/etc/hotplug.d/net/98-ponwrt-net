@@ -1,15 +1,40 @@
 #!/bin/sh
-# 兜底：处理不属于 netifd 的动态设备
-#   - masq*    : WARP/honk 动态 masquerade TUN
-#   - dae0     : honk/dae TUN
-#   - phy*-ap* : 无线 BSS（hostapd 创建，晚于 netifd 启动）
-#   - tailscale0 若未配 netifd 接口也能被覆盖
+# /etc/hotplug.d/net/05-ponwrt-tuning
+# net 设备热插拔兜底：覆盖不属于 netifd 接口的动态设备
+#   - phy*-ap*  : hostapd 创建的无线 BSS（晚于 netifd 启动）
+#   - masq*     : WARP/honk 动态 masquerade TUN
+#   - dae0      : honk/dae TUN
+#   - tailscale0: 未配 netifd 接口时也能覆盖（已配则由 iface hotplug 处理）
+# 说明：netifd 管理的接口（eth*/lan*/pppoe-wan 等）由
+#       hotplug.d/iface/98-ponwrt-tuning 用 ifup/ifupdate 覆盖，
+#       此处重复处理也幂等无害，但为减少无谓调用做了设备名过滤。
 
-[ "$ACTION" = "add" ] || exit 0
+[ "$ACTION" = "add" ] || [ "$ACTION" = "bind" ] || exit 0
+[ -n "$DEVICENAME" ] || exit 0
 [ -x /usr/libexec/ponwrt-net-tuning.sh ] || exit 0
 
-case "$INTERFACE" in
-    masq*|dae0|phy*-ap*)
-        /usr/libexec/ponwrt-net-tuning.sh netdev "$INTERFACE" >/dev/null 2>&1 || true
+case "$DEVICENAME" in
+    phy*-ap*|masq*|dae0|tailscale0)
+        # 立即执行一次：RPS/队列参数此时即可生效
+        /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" </dev/null >/dev/null 2>&1 || true
+        ;;
+    *)
+        # 其余设备（netifd 管理的物理口/网桥等）无需在此处理
+        exit 0
         ;;
 esac
+
+# 无线 BSS 需等待 hostapd/netifd 并入 br-lan 后，
+# 再收敛网桥端口 m2u/hairpin 状态：延迟 + 二次重试（慢速机上桥接可能超过 2 秒）
+case "$DEVICENAME" in
+    phy*-ap*)
+        (
+            sleep 3
+            /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" </dev/null >/dev/null 2>&1
+            sleep 5
+            /usr/libexec/ponwrt-net-tuning.sh netdev "$DEVICENAME" </dev/null >/dev/null 2>&1
+        ) </dev/null >/dev/null 2>&1 &
+        ;;
+esac
+
+exit 0
