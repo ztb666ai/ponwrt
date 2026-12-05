@@ -308,7 +308,7 @@ EOF
 
 # ============ 15. hotplug procd 脚本权限兜底 ============
 chmod +x /etc/hotplug.d/procd/* 2>/dev/null
-chmod +x /etc/hotplug.d/net/99-multicast 2>/dev/null
-chmod +x /etc/hotplug.d/net/98-pppoe-rps 2>/dev/null
+chmod +x /etc/hotplug.d/iface/98-ponwrt-tuning 2>/dev/null
+
 
 exit 0
