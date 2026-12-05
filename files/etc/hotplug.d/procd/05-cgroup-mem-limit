@@ -1,49 +1,86 @@
 #!/bin/sh
-# procd 事件：仅在服务实例启动/停止时触发
+# /etc/hotplug.d/procd/05-cgroup-mem-limit
+# procd 事件：仅在服务实例启动/停止时触发，为服务 cgroup 设置内存软限制
+# 说明：INTERFACE 是 procd 服务名（来自 init 脚本 START=），honk/dae 共用服务名
+#       "daeuniverse"，因此统一按 daeuniverse 匹配并递归覆盖其下所有层。
+
 [ "$ACTION" = "instance" ] || exit 0
 
 CG_ROOT="/sys/fs/cgroup/services"
-DEFAULT_LIMIT=134217728 # 默认 128MB
+DEFAULT_LIMIT=134217728   # 默认 128MB
 
-# 配置文件：定义各服务的内存限制（单位：字节）
-# 格式：服务名|限制值
-LIMIT_CONF="honk|134217728
-dae|134217728
-daeuniverse|134217728"
+# 配置：procd 服务名 | 限制值（字节）
+# 注意：honk 与 dae 共用 procd 服务名 "daeuniverse"（init: START=daeuniverse）
+LIMIT_CONF="daeuniverse|134217728 tailscale|41943040"
 
-# 从配置文件获取限制值
+ #############################################
+ # 从配置读取限制值（单位：字节）
+ #############################################
 get_limit() {
-    local name="$1"
-    local line
-    # 按行解析配置
-    echo "$LIMIT_CONF" | while IFS='|' read -r svc limit; do
-        if [ "$svc" = "$name" ]; then
-            echo "$limit"
-            return
-        fi
-    done
-    # 如果未找到，返回默认值
-    echo "$DEFAULT_LIMIT"
+    local name="$1" svc limit
+    svc=$(echo "$LIMIT_CONF" | awk -F'|' -v n="$name" '$1 == n { print $2; exit }')
+    [ -n "$svc" ] && echo "$svc" || echo "$DEFAULT_LIMIT"
 }
 
-# 递归为指定cgroup路径下的所有 memory.high 设置限制
+ #############################################
+ # 沿祖先链启用 memory 控制器（v2 铁律：父级先开，子级才有 memory.* 文件）
+ # 入参：目标 cgroup 绝对路径
+ #############################################
+enable_memory_hierarchy() {
+    local target="$1" acc="/sys/fs/cgroup" seg
+    # 内核必须支持 memory 控制器
+    grep -qsw memory /sys/fs/cgroup/cgroup.controllers || return 1
+    # 从根逐级走到目标路径的上一层，逐级 +memory
+    for seg in $(echo "${target#/sys/fs/cgroup/}" | tr '/' ' '); do
+        # 目录此时可能尚不存在（实例刚启动，正常已存在；不存在则建——v2 支持 mkdir 自动创建）
+        [ -d "$acc" ] || mkdir -p "$acc" 2>/dev/null || return 1
+        acc="$acc/$seg"
+        # 只有"无进程且仍有子层"的组才能开控制器；最内层（含进程）不写
+        echo +memory > "$acc/cgroup.subtree_control" 2>/dev/null || true
+    done
+    # 目标组本身若是中间层且还有子层，也要为下层开
+    echo +memory > "$acc/cgroup.subtree_control" 2>/dev/null || true
+    return 0
+}
+
+ #############################################
+ # 为目录下所有 memory.high 写入限制
+ # 入参：目标路径、服务名
+ #############################################
 set_limit_for() {
-    local target_path="$1"
-    local limit_value=$(get_limit "$2")
-    
-    # 查找该路径下所有 memory.high 文件并写入限制值
+    local target_path="$1" name="$2"
+    local limit_value high_count
+    [ -d "$target_path" ] || return 1
+
+    limit_value=$(get_limit "$name")
+
+    # 先确保沿祖先链启用 memory，否则目标下根本没有 memory.high 文件
+    enable_memory_hierarchy "$target_path" || return 1
+
+    # 递归写入该路径下所有层级的 memory.high
+    # （覆盖 daeuniverse/daeuniverse 这类双层结构）
+    high_count=0
     find "$target_path" -name "memory.high" -type f 2>/dev/null | \
-    while read -r f; do
-        echo "$limit_value" > "$f" 2>/dev/null || true
-    done
+        while read -r f; do
+            echo "$limit_value" > "$f" 2>/dev/null || true
+        done
+    high_count=$(find "$target_path" -name "memory.high" -type f 2>/dev/null | wc -l)
+
+    # 若 find 后仍无 memory.high（父级启用失败等），兜底直写目标层
+    if [ "$high_count" -eq 0 ]; then
+        echo "$limit_value" > "$target_path/memory.high" 2>/dev/null || true
+    fi
+    return 0
 }
 
-# 主逻辑：处理触发本次事件的特定服务实例
+ #############################################
+ # 主逻辑
+ #############################################
 if [ -n "$INTERFACE" ] && [ -d "$CG_ROOT/$INTERFACE" ]; then
-    # 将 INTERFACE (如 daeuniverse) 作为服务名处理
+    # 仅处理本次事件对应的服务（如 INTERFACE=daeuniverse）
     set_limit_for "$CG_ROOT/$INTERFACE" "$INTERFACE"
 else
-    # 兜底：遍历所有服务目录，根据目录名应用限制
+    # 兜底：遍历所有服务目录，按目录名应用限制
     for svc in "$CG_ROOT"/*/; do
         [ -d "$svc" ] && set_limit_for "${svc%/}" "$(basename "${svc%/}")"
     done
