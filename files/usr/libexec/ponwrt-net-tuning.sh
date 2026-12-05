@@ -1,16 +1,21 @@
 #!/bin/sh
-# PonWrt 网络调优 v3
+# /usr/libexec/ponwrt-net-tuning.sh  (v4)
+# PonWrt 网络调优主脚本
 # 平台对照：
 #   040g-mf = 双核 AN7583
 #   040g-md = 四核 AN7581
-# 改动：
-#   - 自适应 CPU 核心数（双核 mf / 四核 md 均适用，无需区分机型写死）
+# v4 改动：合并原 99-multicast 的功能——
+#   - txqueuelen：pon*/lan1/lan2 = 5000，lan3/lan4 = 1000，br-lan = 5000
+#   - 单设备模式下 br-lan 创建时重载 sysctl（对应原 99-multicast 行为）
+# 功能清单：
+#   - 自适应 CPU 核心数（双核 mf / 四核 md 均适用）
 #   - 覆盖动态设备：masq*（WARP/honk TUN）、dae0、ct-iptv-*、oam0/omci0
-#   - lan2（IPTV 口）兼容处理：不在 br-lan 时写入自动跳过
-#   - cgroup 内存护栏仅保留 tailscale（路径动态反查）
-#   - 支持两种调用方式：
+#   - 拓扑说明：pon0 = 光口(PPPoE+IPTV组播入口)；lan2 = IPTV 专口(不在 br-lan)；
+#               lan1 = 2.5G；lan3/lan4 = 千兆
+#   - cgroup 内存护栏仅 tailscale（路径动态反查）
+#   - 两种调用方式：
 #       直接执行             -> 全量初始化
-#       xxx.sh netdev <dev>  -> 单设备调优（供 hotplug.d/net 调用）
+#       xxx.sh netdev <dev>  -> 单设备调优（供 hotplug.d/net 与 iface 调用）
 
  #############################################
  # 0. 基础探测：CPU 核心数（mf=2核，md=4核，自动区分）
@@ -56,10 +61,11 @@ tune_netdev() {
     local dev="$1" q eth_port wlan_port
     [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || return 0
 
-    # 第一组：关闭软件 RPS
-    # - 物理口/WAN/网桥：硬件卸载路径优先，避免跨核破坏缓存亲和性
-    # - TUN 类（dae0/masq*）：用户态代理处理流量，RPS 无收益
-    # - IPTV/PON 管理（ct-iptv-*/oam0/omci0/pon0.*）：低流量虚拟设备
+    # 第一组：RPS/队列参数
+    # 关闭软件 RPS：
+    #   - 物理口/WAN/网桥：硬件卸载(PPE/NPU/WED)路径优先，避免跨核破坏缓存亲和性
+    #   - TUN 类（dae0/masq*）：用户态代理处理流量，RPS 无收益
+    #   - IPTV/PON 管理（ct-iptv-*/oam0/omci0/pon0.*）：低流量虚拟设备
     case "$dev" in
         eth0|pon0|lan1|lan2|lan3|lan4|phy0-ap0|pppoe-wan|dae0|pon0.*|\
         masq*|ct-iptv-mc|ct-iptv-svc|oam0|omci0|br-iptv|tailscale0|br-lan)
@@ -79,10 +85,24 @@ tune_netdev() {
             ;;
     esac
 
-    # 第二组：网桥/接口级参数
+    # 第二组：接口级参数（txqueuelen 等，合并自原 99-multicast）
+    # 高压力口 5000：pon*（PPPoE+IPTV组播入口）、lan1（2.5G）、lan2（IPTV 单播大流量）
+    # 普通口 1000：lan3/lan4（千兆），显式写覆盖历史残留
     case "$dev" in
-        # LAN 成员口：组播路由通告。lan2 若挂 br-iptv 则不在 br-lan，
-        # 写入失败自动跳过；若 lan2 兼挂 br-lan 也能覆盖
+        pon*|lan1|lan2)
+            ip link set "$dev" txqueuelen 5000 2>/dev/null || true
+            ;;
+        lan3|lan4)
+            ip link set "$dev" txqueuelen 1000 2>/dev/null || true
+            ;;
+        br-lan)
+            ip link set "$dev" txqueuelen 5000 2>/dev/null || true
+            ;;
+    esac
+
+    # 第三组：网桥/组播参数
+    case "$dev" in
+        # LAN 成员口：组播路由通告。lan2 若挂 br-iptv 不在 br-lan，写入自动跳过
         eth0|lan1|lan2|lan3|lan4)
             [ -w "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" ] && \
                 echo 1 > "/sys/devices/virtual/net/br-lan/brif/$dev/multicast_router" 2>/dev/null || true
@@ -107,9 +127,12 @@ tune_netdev() {
     esac
 }
 
-# 单设备模式：/etc/hotplug.d/net/ 调用（后续接线，此处先保留入口）
+# 单设备模式：/etc/hotplug.d/net 与 /etc/hotplug.d/iface 调用
 if [ "$1" = "netdev" ] && [ -n "$2" ]; then
     [ "$RPS_MASK" != "0" ] && sysctl -w net.core.rps_sock_flow_entries=4096 >/dev/null 2>&1 || true
+    # 合并自原 99-multicast：br-lan 创建时重载自定义 sysctl
+    [ "$2" = "br-lan" ] && [ -f /etc/sysctl.d/99-ponwrt-optimized.conf ] && \
+        sysctl -p /etc/sysctl.d/99-ponwrt-optimized.conf >/dev/null 2>&1 || true
     tune_netdev "$2"
     exit 0
 fi
